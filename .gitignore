@@ -1,0 +1,14 @@
+# This release contains only root-level experiment code and documentation.
+# Keep all raw inputs, nested directories, caches, figures and reports local by default.
+/*
+!/.gitignore
+!/README.md
+!/*.py
+!/requirements-experiment.txt
+!/requirements-vision.txt
+!/setup_experiment_env.ps1
+!/setup_vision_env.ps1
+!/data-EDA-20.ipynb
+!/clip_kmeans_experiment_rerun.ipynb
+!/foundation_model_benchmark.ipynb
+!/detail_feature_extraction_benchmark.ipynb

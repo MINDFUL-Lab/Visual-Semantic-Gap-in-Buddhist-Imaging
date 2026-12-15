@@ -1,0 +1,5 @@
+transformers==5.7.0
+safetensors==0.8.0
+huggingface-hub==1.28.0
+sentencepiece==0.2.2
+protobuf==6.33.6
