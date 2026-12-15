@@ -8,45 +8,41 @@ from __future__ import annotations
 
 import argparse
 import json
-import warnings
 from pathlib import Path
+from zipfile import BadZipFile
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
-import torch
-from sklearn.cluster import AgglomerativeClustering, HDBSCAN, KMeans
-from sklearn.decomposition import PCA
-from sklearn.linear_model import LogisticRegression
+from sklearn.cluster import HDBSCAN
 from sklearn.metrics import (
     accuracy_score,
     adjusted_rand_score,
     balanced_accuracy_score,
     calinski_harabasz_score,
-    completeness_score,
     davies_bouldin_score,
     f1_score,
-    homogeneity_score,
     normalized_mutual_info_score,
-    recall_score,
     silhouette_score,
 )
 from sklearn.mixture import GaussianMixture
-from sklearn.model_selection import LeaveOneGroupOut
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import Normalizer, StandardScaler
+from sklearn.preprocessing import Normalizer
 
-from ontology import HISTORICAL_GROUP4_MAP, LEAF_LABEL_NAMES, map_leaf_labels
-
-warnings.filterwarnings(
-    "ignore", message="y_pred contains classes not in y_true", category=UserWarning
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import (
+    ALGORITHMS,
+    MODEL_DISPLAY,
+    cluster_labels,
+    clustering_grid,
+    load_common_features,
+    run_grouped_probes,
+    transform_features,
 )
+from vietbuddha.features.models import BASELINE_MODELS
+from vietbuddha.ontology import HISTORICAL_GROUP4_MAP, LEAF_LABEL_NAMES, map_leaf_labels
+from vietbuddha.plots.benchmarks import plot_foundation
 
 
 LABEL_NAMES = LEAF_LABEL_NAMES
-ORIGINAL_TO_GROUP4 = HISTORICAL_GROUP4_MAP
 
 PROMPTS = {
     1: {
@@ -111,85 +107,23 @@ def prompt_table() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def load_common_features(feature_root: Path, model_names: list[str]):
-    loaded = {}
-    common: set[str] | None = None
-    for name in model_names:
-        with np.load(feature_root / name / "features.npz", allow_pickle=False) as data:
-            loaded[name] = {key: data[key].copy() for key in data.files}
-        paths = set(loaded[name]["filepath"].astype(str))
-        common = paths if common is None else common & paths
-    manifest = pd.read_csv(feature_root / "manifest.csv", encoding="utf-8-sig")
-    manifest = manifest.loc[manifest["filepath"].isin(common)].sort_values("source_index")
-    ordered_paths = manifest["filepath"].astype(str).tolist()
-    matrices = {}
-    for name, data in loaded.items():
-        index = {path: i for i, path in enumerate(data["filepath"].astype(str))}
-        matrices[name] = np.stack([data["features"][index[path]] for path in ordered_paths]).astype(np.float32)
-    return manifest.reset_index(drop=True), matrices
-
-
-def transform_features(x: np.ndarray, mode: str) -> np.ndarray:
-    normalized = Normalizer().fit_transform(x)
-    if mode == "raw":
-        return x
-    if mode == "l2":
-        return normalized
-    if mode == "l2_pca50":
-        n_components = min(50, normalized.shape[1], normalized.shape[0] - 1)
-        return PCA(n_components=n_components, whiten=False, random_state=42).fit_transform(normalized)
-    raise ValueError(mode)
-
-
-def cluster_labels(x: np.ndarray, algorithm: str, k: int, seed: int = 42) -> np.ndarray:
-    if algorithm == "kmeans":
-        return KMeans(n_clusters=k, n_init=20, random_state=seed).fit_predict(x)
-    if algorithm == "agglomerative_cosine":
-        return AgglomerativeClustering(n_clusters=k, metric="cosine", linkage="average").fit_predict(x)
-    if algorithm == "gmm":
-        return GaussianMixture(n_components=k, covariance_type="diag", n_init=5, random_state=seed).fit_predict(x)
-    raise ValueError(algorithm)
-
-
-def cluster_metrics(y: np.ndarray, predicted: np.ndarray, x: np.ndarray) -> dict:
-    return {
-        "ari": adjusted_rand_score(y, predicted),
-        "nmi": normalized_mutual_info_score(y, predicted),
-        "homogeneity": homogeneity_score(y, predicted),
-        "completeness": completeness_score(y, predicted),
-        "silhouette": silhouette_score(x, predicted) if len(np.unique(predicted)) > 1 else np.nan,
-    }
-
-
 def run_clustering(matrices: dict[str, np.ndarray], y10: np.ndarray) -> pd.DataFrame:
-    rows = []
-    y4 = map_leaf_labels(y10, HISTORICAL_GROUP4_MAP)
-    for model_name, raw in matrices.items():
-        for preprocessing in ["raw", "l2", "l2_pca50"]:
-            x = transform_features(raw, preprocessing)
-            for algorithm in ["kmeans", "agglomerative_cosine", "gmm"]:
-                for k, target in [(10, y10), (4, y4)]:
-                    predicted = cluster_labels(x, algorithm, k)
-                    rows.append(
-                        {
-                            "encoder": model_name,
-                            "preprocessing": preprocessing,
-                            "algorithm": algorithm,
-                            "k": k,
-                            "target_definition": (
-                                "expert_leaf_10" if k == 10 else "historical_group4_reproduction_only"
-                            ),
-                            **cluster_metrics(target, predicted, x),
-                        }
-                    )
-    return pd.DataFrame(rows)
+    targets = {
+        10: ("expert_leaf_10", y10),
+        4: ("historical_group4_reproduction_only", map_leaf_labels(y10, HISTORICAL_GROUP4_MAP)),
+    }
+    return pd.DataFrame(
+        {"encoder": model_name, **row}
+        for model_name, raw in matrices.items()
+        for row in clustering_grid(raw, targets)
+    )
 
 
 def run_natural_k(matrices: dict[str, np.ndarray]) -> pd.DataFrame:
     rows = []
     for model_name, raw in matrices.items():
         x = transform_features(raw, "l2_pca50")
-        for algorithm in ["kmeans", "agglomerative_cosine", "gmm"]:
+        for algorithm in ALGORITHMS:
             for k in range(2, 16):
                 labels = cluster_labels(x, algorithm, k)
                 row = {
@@ -247,102 +181,74 @@ def run_hdbscan(matrices: dict[str, np.ndarray], y: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def run_grouped_probes(
-    matrices: dict[str, np.ndarray], y: np.ndarray, groups: np.ndarray
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    summary, folds, per_class = [], [], []
-    logo = LeaveOneGroupOut()
-    for model_name, x in matrices.items():
-        for classifier in ["balanced_logistic", "cosine_5nn"]:
-            true_all, predicted_all = [], []
-            for train, test in logo.split(x, y, groups):
-                if classifier == "balanced_logistic":
-                    estimator = make_pipeline(
-                        StandardScaler(),
-                        LogisticRegression(max_iter=5000, class_weight="balanced", random_state=42),
-                    )
-                else:
-                    estimator = make_pipeline(Normalizer(), KNeighborsClassifier(n_neighbors=5, metric="cosine"))
-                estimator.fit(x[train], y[train])
-                predicted = estimator.predict(x[test])
-                true_all.extend(y[test]); predicted_all.extend(predicted)
-                folds.append(
-                    {
-                        "encoder": model_name,
-                        "classifier": classifier,
-                        "held_out_temple": str(groups[test][0]),
-                        "n_test": len(test),
-                        "accuracy": accuracy_score(y[test], predicted),
-                        "balanced_accuracy": balanced_accuracy_score(y[test], predicted),
-                        "macro_f1": f1_score(y[test], predicted, average="macro", zero_division=0),
-                    }
-                )
-            summary.append(
-                {
-                    "encoder": model_name,
-                    "classifier": classifier,
-                    "accuracy": accuracy_score(true_all, predicted_all),
-                    "balanced_accuracy": balanced_accuracy_score(true_all, predicted_all),
-                    "macro_f1": f1_score(true_all, predicted_all, average="macro", zero_division=0),
-                }
-            )
-            recalls = recall_score(
-                true_all, predicted_all, labels=list(LABEL_NAMES), average=None, zero_division=0
-            )
-            per_class.extend(
-                {
-                    "encoder": model_name,
-                    "classifier": classifier,
-                    "label": label,
-                    "label_name": LABEL_NAMES[label],
-                    "recall": recall,
-                }
-                for label, recall in zip(LABEL_NAMES, recalls)
-            )
-    return pd.DataFrame(summary), pd.DataFrame(folds), pd.DataFrame(per_class)
+def _cached_text_features(
+    path: Path, inventory: dict[str, np.ndarray], expected_dim: int
+) -> np.ndarray | None:
+    """Use a saved text matrix only when its rows match the complete prompt inventory."""
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as cache:
+            if not all(np.array_equal(cache[key], values) for key, values in inventory.items()):
+                return None
+            vectors = cache["features"]
+    except (OSError, ValueError, TypeError, KeyError, EOFError, BadZipFile):
+        return None
+    if (
+        vectors.shape != (len(inventory["prompt"]), expected_dim)
+        or not np.issubdtype(vectors.dtype, np.floating)
+        or not np.isfinite(vectors).all()
+    ):
+        return None
+    return vectors
 
 
-def zero_shot_text_features(model_name: str, feature_root: Path, device: torch.device):
+def zero_shot_text_features(
+    model_name: str, feature_root: Path, device: str = "cpu", *, expected_dim: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Read aligned text embeddings or encode the prompts on a cache miss."""
+    table = prompt_table()
+    inventory = {
+        "label": table["leaf_id"].to_numpy(dtype=np.int64),
+        "language": table["language"].to_numpy(dtype=str),
+        "prompt": table["query_text"].to_numpy(dtype=str),
+    }
+    path = feature_root / model_name / "text_prompt_features.npz"
+    cached = _cached_text_features(path, inventory, expected_dim)
+    if cached is not None:
+        return cached, inventory["label"], inventory["language"]
+
+    import torch
     from transformers import AutoProcessor, CLIPModel, SiglipModel
 
-    checkpoint = {
-        "openai_clip_vit_b32": "openai/clip-vit-base-patch32",
-        "siglip_base_patch16_224": "google/siglip-base-patch16-224",
-    }[model_name]
+    checkpoint = BASELINE_MODELS[model_name]["checkpoint"]
     processor = AutoProcessor.from_pretrained(checkpoint)
-    model_class = CLIPModel if model_name.startswith("openai_clip") else SiglipModel
+    model_class = {"clip": CLIPModel, "siglip": SiglipModel}[BASELINE_MODELS[model_name]["kind"]]
     model = model_class.from_pretrained(checkpoint).eval().to(device)
-    labels, languages, prompts = [], [], []
-    for label in LABEL_NAMES:
-        for language in ["en", "vi"]:
-            for prompt in PROMPTS[label][language]:
-                labels.append(label); languages.append(language); prompts.append(prompt)
+    prompts = inventory["prompt"].tolist()
     tokens = processor(text=prompts, padding=True, truncation=True, return_tensors="pt")
     with torch.inference_mode():
         vectors = model.get_text_features(**{k: v.to(device) for k, v in tokens.items()})
     if not isinstance(vectors, torch.Tensor):
         vectors = vectors.pooler_output
     vectors = vectors.detach().float().cpu().numpy()
-    np.savez_compressed(
-        feature_root / model_name / "text_prompt_features.npz",
-        features=vectors.astype(np.float32),
-        label=np.asarray(labels, dtype=np.int64),
-        language=np.asarray(languages, dtype=str),
-        prompt=np.asarray(prompts, dtype=str),
-    )
-    del model
-    return vectors, np.asarray(labels), np.asarray(languages)
+    if vectors.shape != (len(prompts), expected_dim) or not np.isfinite(vectors).all():
+        raise ValueError(f"Text features for {model_name} are invalid or incompatible with image features")
+    np.savez_compressed(path, features=vectors, **inventory)
+    return vectors, inventory["label"], inventory["language"]
 
 
 def run_zero_shot(
-    matrices: dict[str, np.ndarray], y: np.ndarray, feature_root: Path, device: torch.device
+    matrices: dict[str, np.ndarray], y: np.ndarray, feature_root: Path, device: str = "cpu"
 ) -> pd.DataFrame:
     rows = []
     class_order = np.asarray(list(LABEL_NAMES), dtype=np.int64)
     for model_name in ["openai_clip_vit_b32", "siglip_base_patch16_224"]:
         if model_name not in matrices:
             continue
-        text, prompt_labels, languages = zero_shot_text_features(model_name, feature_root, device)
+        text, prompt_labels, languages = zero_shot_text_features(
+            model_name, feature_root, device, expected_dim=matrices[model_name].shape[1]
+        )
         image = Normalizer().fit_transform(matrices[model_name])
         text = Normalizer().fit_transform(text)
         for language in ["en", "vi", "en+vi"]:
@@ -365,29 +271,6 @@ def run_zero_shot(
     return pd.DataFrame(rows)
 
 
-def make_figures(clustering: pd.DataFrame, natural_k: pd.DataFrame, probes: pd.DataFrame, output: Path):
-    sns.set_theme(style="whitegrid", context="talk")
-    best = clustering.sort_values("ari", ascending=False).groupby(["encoder", "k"], as_index=False).first()
-    fig, ax = plt.subplots(figsize=(13, 6))
-    sns.barplot(data=best, x="encoder", y="ari", hue="k", ax=ax)
-    ax.set_title("Best adjusted Rand index by encoder and ontology granularity")
-    ax.tick_params(axis="x", rotation=20); fig.tight_layout()
-    fig.savefig(output / "best_clustering_ari.png", dpi=200); plt.close(fig)
-
-    km = natural_k.loc[natural_k["algorithm"] == "kmeans"]
-    fig, ax = plt.subplots(figsize=(13, 6))
-    sns.lineplot(data=km, x="k", y="silhouette", hue="encoder", marker="o", ax=ax)
-    ax.axvline(10, color="black", linestyle="--", linewidth=1, label="expert k=10")
-    ax.set_title("Natural-k diagnostic on L2 + PCA50 features"); fig.tight_layout()
-    fig.savefig(output / "natural_k_silhouette.png", dpi=200); plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(13, 6))
-    sns.barplot(data=probes, x="encoder", y="balanced_accuracy", hue="classifier", ax=ax)
-    ax.axhline(0.1, color="black", linestyle="--", linewidth=1)
-    ax.set_title("Leave-one-temple-out generalization"); ax.tick_params(axis="x", rotation=20)
-    fig.tight_layout(); fig.savefig(output / "grouped_probe_balanced_accuracy.png", dpi=200); plt.close(fig)
-
-
 def run_all(feature_root: Path, output: Path, model_names: list[str], include_zero_shot: bool = True):
     output.mkdir(parents=True, exist_ok=True)
     manifest, matrices = load_common_features(feature_root, model_names)
@@ -406,9 +289,9 @@ def run_all(feature_root: Path, output: Path, model_names: list[str], include_ze
     prompt_table().to_csv(output / "zero_shot_prompts.csv", index=False, encoding="utf-8-sig")
     zero_shot = pd.DataFrame()
     if include_zero_shot:
-        zero_shot = run_zero_shot(matrices, y, feature_root, torch.device("cpu"))
+        zero_shot = run_zero_shot(matrices, y, feature_root)
         zero_shot.to_csv(output / "zero_shot_bilingual.csv", index=False, encoding="utf-8-sig")
-    make_figures(clustering, natural_k, probes, output)
+    plot_foundation(clustering, natural_k, probes, output)
     summary = {
         "analysis_scope": "partial common subset" if len(manifest) < 577 else "full fixed manifest",
         "n_images": len(manifest),
@@ -422,12 +305,10 @@ def run_all(feature_root: Path, output: Path, model_names: list[str], include_ze
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--feature-root", type=Path, default=Path("encoded_features"))
-    parser.add_argument("--output", type=Path, default=Path("outputs") / "foundation-benchmark")
-    parser.add_argument("--models", nargs="+", default=[
-        "openai_clip_vit_b32", "siglip_base_patch16_224", "dinov2_base", "resnet50_imagenet1k_v2"
-    ])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--feature-root", type=Path, default=ROOT / "encoded_features")
+    parser.add_argument("--output", type=Path, default=ROOT / "outputs" / "foundation-benchmark")
+    parser.add_argument("--models", nargs="+", default=list(MODEL_DISPLAY))
     parser.add_argument("--skip-zero-shot", action="store_true")
     args = parser.parse_args()
     run_all(args.feature_root, args.output, args.models, not args.skip_zero_shot)

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import argparse
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import linear_sum_assignment
 from sklearn.metrics import (
     accuracy_score,
     adjusted_mutual_info_score,
@@ -16,12 +15,17 @@ from sklearn.metrics import (
     recall_score,
 )
 
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import (
+    align_clusters,
+    cluster_labels,
+    load_common_features,
+    temple_resamples,
+    transform_features,
+)
+from vietbuddha.ontology import HISTORICAL_GROUP4_MAP, SEMANTIC_PARENT_MAP, map_leaf_labels
 
-from run_foundation_benchmark import cluster_labels, load_common_features, transform_features
-from ontology import HISTORICAL_GROUP4_MAP, SEMANTIC_PARENT_MAP, map_leaf_labels
 
-
-ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "outputs" / "hierarchy-validation"
 SEED = 20260826
 REPETITIONS = 5000
@@ -37,11 +41,8 @@ def temple_bootstrap(
     temples: np.ndarray,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    unique = np.unique(temples)
     values = np.empty(REPETITIONS)
-    for repetition in range(REPETITIONS):
-        sampled = rng.choice(unique, size=len(unique), replace=True)
-        indices = np.concatenate([np.flatnonzero(temples == temple) for temple in sampled])
+    for repetition, indices in enumerate(temple_resamples(temples, rng, REPETITIONS)):
         values[repetition] = adjusted_rand_score(y[indices], predicted[indices])
     return values
 
@@ -70,25 +71,13 @@ def permutation_p(
     return (exceed + 1) / (REPETITIONS + 1)
 
 
-def hungarian_align(y: np.ndarray, predicted: np.ndarray) -> np.ndarray:
-    """Align arbitrary cluster IDs to parent IDs for readable class diagnostics."""
-    parents = np.unique(y)
-    clusters = np.unique(predicted)
-    counts = np.zeros((len(parents), len(clusters)), dtype=np.int64)
-    for row, parent_id in enumerate(parents):
-        for column, cluster_id in enumerate(clusters):
-            counts[row, column] = np.sum((y == parent_id) & (predicted == cluster_id))
-    rows, columns = linear_sum_assignment(-counts)
-    mapping = {clusters[column]: parents[row] for row, column in zip(rows, columns)}
-    return np.asarray([mapping[value] for value in predicted], dtype=np.int64)
-
-
 def summarize_interval(values: np.ndarray) -> tuple[float, float]:
     lower, upper = np.quantile(values, [0.025, 0.975])
     return float(lower), float(upper)
 
 
 def main() -> None:
+    argparse.ArgumentParser(description=__doc__).parse_args()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     manifest, matrices = load_common_features(
         ROOT / "encoded_features",
@@ -192,7 +181,7 @@ def main() -> None:
     aligned_rows = []
     composition_rows = []
     for name, predicted in solutions.items():
-        aligned = hungarian_align(parent, predicted)
+        aligned = align_clusters(parent, predicted)
         recalls = recall_score(parent, aligned, labels=sorted(parent_names), average=None)
         aligned_rows.append(
             {

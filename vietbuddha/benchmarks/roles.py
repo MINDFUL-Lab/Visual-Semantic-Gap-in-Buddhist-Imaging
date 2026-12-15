@@ -23,15 +23,15 @@ from sklearn.metrics import (
     f1_score,
     normalized_mutual_info_score,
 )
-from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import Normalizer
 from sklearn.svm import LinearSVC
 
-from ontology import SEMANTIC_PARENT_MAP, map_leaf_labels
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import evaluation_splits
+from vietbuddha.ontology import SEMANTIC_PARENT_MAP, map_leaf_labels
 
 
-ROOT = Path(__file__).resolve().parent
 DESCRIPTORS = ("cls", "cls_patchmean", "last4_cls_patchmean")
 PCA_DIMS = (25, 50, 75, 100, 150)
 
@@ -64,12 +64,27 @@ def view_weights(global_weight: float, center_fraction: float) -> np.ndarray:
     )
 
 
-def cluster(raw: np.ndarray, pca_dim: int, k: int) -> np.ndarray:
+def saved_view_weights(setup: dict | pd.Series) -> np.ndarray:
+    """Restore the exact global, center and four corner coefficients from one grid row."""
+    return np.asarray(
+        [setup["global_weight"], setup["center_weight"], *([setup["corner_weight_each"]] * 4)],
+        dtype=np.float32,
+    )
+
+
+def project(raw: np.ndarray, pca_dim: int) -> np.ndarray:
     normalized = Normalizer().fit_transform(raw)
-    transformed = PCA(n_components=pca_dim, random_state=42).fit_transform(normalized)
+    return PCA(n_components=pca_dim, random_state=42).fit_transform(normalized)
+
+
+def cluster_projected(transformed: np.ndarray, k: int) -> np.ndarray:
     return AgglomerativeClustering(
         n_clusters=k, metric="cosine", linkage="average"
     ).fit_predict(transformed)
+
+
+def cluster(raw: np.ndarray, pca_dim: int, k: int) -> np.ndarray:
+    return cluster_projected(project(raw, pca_dim), k)
 
 
 def search_clustering(
@@ -84,8 +99,9 @@ def search_clustering(
                 weights = view_weights(float(global_weight), center_fraction)
                 raw = np.einsum("v,nvd->nd", weights, matrix)
                 for pca_dim in PCA_DIMS:
+                    projected = project(raw, pca_dim)
                     for k, target in ((4, y4), (10, y10)):
-                        prediction = cluster(raw, pca_dim, k)
+                        prediction = cluster_projected(projected, k)
                         rows.append(
                             {
                                 "descriptor": descriptor,
@@ -118,17 +134,7 @@ def save_best_assignments(
     y4 = map_leaf_labels(y10, SEMANTIC_PARENT_MAP)
     summary = {}
     for k, row in best.items():
-        weights = np.asarray(
-            [
-                row["global_weight"],
-                row["center_weight"],
-                row["corner_weight_each"],
-                row["corner_weight_each"],
-                row["corner_weight_each"],
-                row["corner_weight_each"],
-            ],
-            dtype=np.float32,
-        )
+        weights = saved_view_weights(row)
         raw = np.einsum("v,nvd->nd", weights, views[str(row["descriptor"])])
         prediction = cluster(raw, int(row["pca_dim"]), k)
         frame = manifest[
@@ -138,7 +144,7 @@ def save_best_assignments(
         frame["cluster"] = prediction
         frame.to_csv(output_dir / f"best_k{k}_assignments.csv", index=False, encoding="utf-8-sig")
         summary[str(k)] = {
-            key: (float(value) if isinstance(value, (np.floating, float)) else int(value) if isinstance(value, (np.integer, int)) else value)
+            key: value.item() if isinstance(value, np.generic) else value
             for key, value in row.to_dict().items()
         }
     (output_dir / "best_summary.json").write_text(
@@ -161,10 +167,7 @@ def classification_diagnostic(
             "v,nvd->nd", role_weighted, views["last4_cls_patchmean"]
         ),
     }
-    protocols = {
-        "stratified_3fold": list(StratifiedKFold(3, shuffle=True, random_state=42).split(y, y)),
-        "leave_one_temple_out": list(LeaveOneGroupOut().split(y, y, groups)),
-    }
+    protocols = evaluation_splits(y, groups)
     rows = []
     for representation, matrix in matrices.items():
         for protocol, splits in protocols.items():
@@ -194,7 +197,7 @@ def classification_diagnostic(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir", type=Path, default=ROOT / "outputs" / "role-weight-fusion"
     )

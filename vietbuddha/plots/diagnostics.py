@@ -5,6 +5,7 @@ compared, while annotations retain the exact counts used by the audit bundle.
 Hungarian matching is applied only to order cluster columns for display.
 """
 
+import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -15,12 +16,12 @@ from sklearn.metrics import (
     accuracy_score, adjusted_rand_score, balanced_accuracy_score, confusion_matrix,
     f1_score, normalized_mutual_info_score, recall_score,
 )
-from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold
 
-from benchmark_detail_classification import classifiers, load_features
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import evaluation_splits
+from vietbuddha.benchmarks.classification import classifiers, load_features
 
 
-ROOT = Path(__file__).resolve().parent
 FIGURES = ROOT / "outputs" / "diagnostics"
 
 PRETTY_LABELS = {
@@ -251,18 +252,19 @@ def classification_breakdown() -> None:
     y = manifest["label"].to_numpy(np.int64)
     groups = manifest["temple"].astype(str).to_numpy()
     labels = sorted(np.unique(y).tolist())
+    protocols = evaluation_splits(y, groups)
     configs = [
         (
             "Within collection",
             "DINOv2-518 class+patch, view mean",
             "linear_svm",
-            list(StratifiedKFold(3, shuffle=True, random_state=42).split(y, y)),
+            protocols["stratified_3fold"],
         ),
         (
             "Unseen temple",
             "DINOv2-518 class+patch, view mean",
             "linear_svm",
-            list(LeaveOneGroupOut().split(y, y, groups)),
+            protocols["leave_one_temple_out"],
         ),
     ]
     rows = []
@@ -392,7 +394,12 @@ def classification_breakdown() -> None:
     plt.close(figure)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    argparse.ArgumentParser(description=__doc__).parse_args()
     role_weight_confusion_comparison()
     hierarchy_evaluation_comparison()
     classification_breakdown()
+
+
+if __name__ == "__main__":
+    main()

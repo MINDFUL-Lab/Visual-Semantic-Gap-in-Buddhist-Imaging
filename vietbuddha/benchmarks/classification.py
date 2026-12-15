@@ -15,10 +15,12 @@ import pandas as pd
 from sklearn.ensemble import ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
-from sklearn.model_selection import LeaveOneGroupOut, StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import Normalizer, StandardScaler
 from sklearn.svm import LinearSVC, SVC
+
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import evaluation_splits
 
 
 def read_matrix(path: Path, key: str, ordered_paths: list[str]) -> np.ndarray:
@@ -113,10 +115,7 @@ def evaluate(
     matrices: dict[str, np.ndarray], y: np.ndarray, groups: np.ndarray
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     summary_rows, fold_rows = [], []
-    protocols = {
-        "stratified_3fold": list(StratifiedKFold(3, shuffle=True, random_state=42).split(y, y)),
-        "leave_one_temple_out": list(LeaveOneGroupOut().split(y, y, groups)),
-    }
+    protocols = evaluation_splits(y, groups)
     for feature_name, matrix in matrices.items():
         for classifier_name, estimator in classifiers().items():
             for protocol, splits in protocols.items():
@@ -155,12 +154,11 @@ def evaluate(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--output-dir", type=Path, default=Path("outputs/detail-classification"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs/detail-classification")
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    root = Path(__file__).resolve().parent
-    manifest, matrices = load_features(root)
+    manifest, matrices = load_features(ROOT)
     summary, folds = evaluate(
         matrices,
         manifest["label"].to_numpy(np.int64),

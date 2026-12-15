@@ -1,14 +1,23 @@
-# This release contains only root-level experiment code and documentation.
-# Keep all raw inputs, nested directories, caches, figures and reports local by default.
-/*
+# Only source files and documentation belong in the public checkout.
+# Ignore new files even inside the allowed folders unless a rule opts them in.
+*
 !/.gitignore
 !/README.md
-!/*.py
-!/requirements-experiment.txt
-!/requirements-vision.txt
-!/setup_experiment_env.ps1
-!/setup_vision_env.ps1
-!/data-EDA-20.ipynb
-!/clip_kmeans_experiment_rerun.ipynb
-!/foundation_model_benchmark.ipynb
-!/detail_feature_extraction_benchmark.ipynb
+!/docs/
+!/docs/*.md
+!/environment/
+!/environment/requirements-*.txt
+!/environment/setup.ps1
+!/vietbuddha/
+!/vietbuddha/**/
+!/vietbuddha/**/*.py
+!/tests/
+!/tests/test_*.py
+!/notebooks/
+!/notebooks/clip_kmeans_experiment_rerun.ipynb
+!/notebooks/foundation_model_benchmark.ipynb
+!/notebooks/detail_feature_extraction_benchmark.ipynb
+!/notebooks/archive/
+!/notebooks/archive/data-EDA-20.ipynb
+**/__pycache__/
+**/.ipynb_checkpoints/

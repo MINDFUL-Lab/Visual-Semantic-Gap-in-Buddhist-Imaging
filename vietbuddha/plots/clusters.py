@@ -14,20 +14,16 @@ from scipy.optimize import linear_sum_assignment
 from sklearn.metrics import adjusted_mutual_info_score, adjusted_rand_score, confusion_matrix
 from sklearn.preprocessing import Normalizer
 
-from run_foundation_benchmark import (
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import (
     LABEL_NAMES,
+    MODEL_DISPLAY,
     cluster_labels,
     load_common_features,
     transform_features,
 )
 
 
-MODEL_DISPLAY = {
-    "openai_clip_vit_b32": "CLIP ViT-B/32",
-    "siglip_base_patch16_224": "SigLIP Base",
-    "dinov2_base": "DINOv2 Base",
-    "resnet50_imagenet1k_v2": "ResNet-50",
-}
 LABEL_ORDER = list(LABEL_NAMES)
 LABEL_COLORS = dict(
     zip(
@@ -60,6 +56,7 @@ def embed_2d(x: np.ndarray) -> np.ndarray:
         return UMAP(
             n_components=2,
             n_neighbors=20,
+            n_jobs=1,
             min_dist=0.15,
             metric="cosine",
             random_state=42,
@@ -78,8 +75,9 @@ def scatter_by_label(ax, points, labels, title, show_legend=False):
             c=LABEL_COLORS[label], marker=LABEL_MARKERS[label],
             linewidths=0.25, edgecolors="white", label=f"{label}. {LABEL_NAMES[label]}",
         )
-    ax.set_title(title, fontsize=11, weight="semibold")
-    ax.set_xticks([]); ax.set_yticks([])
+    ax.set_title(title, fontsize=11, weight="bold")
+    ax.set_xticks([])
+    ax.set_yticks([])
     for spine in ax.spines.values():
         spine.set_visible(False)
     if show_legend:
@@ -211,8 +209,9 @@ def build_visualizations(
         names = [f"{label}. {LABEL_NAMES[label]}" for label in LABEL_ORDER]
         ax.set_xticklabels(names, rotation=45, ha="right", fontsize=8)
         ax.set_yticklabels(names, rotation=0, fontsize=8)
-        ax.set_xlabel("Aligned AI cluster"); ax.set_ylabel("Expert label")
-        ax.set_title(f"{display_name}: normalized label–cluster composition\n{setup}", fontsize=12, weight="semibold")
+        ax.set_xlabel("Aligned AI cluster")
+        ax.set_ylabel("Expert label")
+        ax.set_title(f"{display_name}: normalized label–cluster composition\n{setup}", fontsize=12, weight="bold")
         save_figure(fig, output_root / f"{model_name}_aligned_confusion")
         plt.close(fig)
 
@@ -226,11 +225,13 @@ def build_visualizations(
                 true_label = int(y_true[image_index])
                 ax.set_title(
                     f"True: {true_label}. {LABEL_NAMES[true_label]}", fontsize=8,
-                    color=LABEL_COLORS[true_label], weight="semibold",
+                    color=LABEL_COLORS[true_label], weight="bold",
                 )
-                ax.set_xticks([]); ax.set_yticks([])
+                ax.set_xticks([])
+                ax.set_yticks([])
                 for spine in ax.spines.values():
-                    spine.set_color(LABEL_COLORS[mapped]); spine.set_linewidth(2)
+                    spine.set_color(LABEL_COLORS[mapped])
+                    spine.set_linewidth(2)
             axes[row_index, 0].set_ylabel(
                 f"AI C{cluster + 1}\n→ {mapped}. {LABEL_NAMES[mapped]}",
                 rotation=0, ha="right", va="center", fontsize=8, labelpad=10,
@@ -302,10 +303,10 @@ def build_visualizations(
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--feature-root", type=Path, default=Path("encoded_features"))
-    parser.add_argument("--benchmark-root", type=Path, default=Path("outputs/foundation-benchmark"))
-    parser.add_argument("--output-root", type=Path, default=Path("outputs/foundation-benchmark/cluster-visualizations"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--feature-root", type=Path, default=ROOT / "encoded_features")
+    parser.add_argument("--benchmark-root", type=Path, default=ROOT / "outputs/foundation-benchmark")
+    parser.add_argument("--output-root", type=Path, default=ROOT / "outputs/foundation-benchmark/cluster-visualizations")
     parser.add_argument("--models", nargs="+", default=list(MODEL_DISPLAY))
     args = parser.parse_args()
     best, assignments, diagnostics = build_visualizations(

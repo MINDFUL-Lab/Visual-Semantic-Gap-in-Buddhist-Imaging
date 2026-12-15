@@ -18,7 +18,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import linear_sum_assignment
 from sklearn.metrics import (
     accuracy_score,
     adjusted_mutual_info_score,
@@ -29,38 +28,28 @@ from sklearn.metrics import (
     recall_score,
 )
 
-from benchmark_detail_features import discover_candidates
-from benchmark_role_weight_fusion import cluster as role_cluster
-from benchmark_role_weight_fusion import load_inputs as load_role_inputs
-from ontology import (
+from vietbuddha import ROOT
+from vietbuddha.benchmarks.common import (
+    align_clusters,
+    cluster_labels,
+    temple_resamples,
+    transform_features,
+)
+from vietbuddha.benchmarks.detail import discover_candidates
+from vietbuddha.benchmarks.roles import cluster as role_cluster
+from vietbuddha.benchmarks.roles import load_inputs as load_role_inputs
+from vietbuddha.benchmarks.roles import saved_view_weights
+from vietbuddha.ontology import (
     HISTORICAL_GROUP4_MAP,
     LEAF_LABEL_NAMES,
     SEMANTIC_PARENT_MAP,
     SEMANTIC_PARENT_NAMES,
     map_leaf_labels,
 )
-from run_foundation_benchmark import cluster_labels, transform_features
 
 
-ROOT = Path(__file__).resolve().parent
 SEED = 20260826
 BOOTSTRAP_REPETITIONS = 5000
-
-
-def align_clusters(y_true: np.ndarray, clusters: np.ndarray) -> np.ndarray:
-    true_ids = np.sort(np.unique(y_true))
-    cluster_ids = np.sort(np.unique(clusters))
-    if len(true_ids) != len(cluster_ids):
-        raise ValueError(
-            f"One-to-one alignment requires equal cardinality: {len(true_ids)} != {len(cluster_ids)}"
-        )
-    counts = np.asarray(
-        [[np.sum((y_true == label) & (clusters == cluster)) for cluster in cluster_ids]
-         for label in true_ids]
-    )
-    rows, columns = linear_sum_assignment(-counts)
-    mapping = {cluster_ids[column]: true_ids[row] for row, column in zip(rows, columns)}
-    return np.asarray([mapping[value] for value in clusters], dtype=np.int64)
 
 
 def metrics(y_true: np.ndarray, y_pred: np.ndarray, label_ids: list[int]) -> dict[str, float]:
@@ -109,17 +98,7 @@ def configuration_predictions() -> tuple[pd.DataFrame, dict[str, dict[str, objec
     for selected_for in ("leaf", "parent"):
         source_k = 10 if selected_for == "leaf" else 4
         setup = role_summary[str(source_k)]
-        weights = np.asarray(
-            [
-                setup["global_weight"],
-                setup["center_weight"],
-                setup["corner_weight_each"],
-                setup["corner_weight_each"],
-                setup["corner_weight_each"],
-                setup["corner_weight_each"],
-            ],
-            dtype=np.float32,
-        )
+        weights = saved_view_weights(setup)
         raw = np.einsum("v,nvd->nd", weights, role_views[setup["descriptor"]])
         for cut_k in (4, 10):
             key = f"role_{selected_for}_selected_k{cut_k}"
@@ -140,11 +119,8 @@ def bootstrap_protocols(
     protocol_predictions: dict[str, tuple[np.ndarray, np.ndarray]], temples: np.ndarray
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     rng = np.random.default_rng(SEED)
-    unique_temples = np.unique(temples)
     replicate_rows = []
-    for replicate in range(BOOTSTRAP_REPETITIONS):
-        sampled = rng.choice(unique_temples, size=len(unique_temples), replace=True)
-        indices = np.concatenate([np.flatnonzero(temples == temple) for temple in sampled])
+    for replicate, indices in enumerate(temple_resamples(temples, rng, BOOTSTRAP_REPETITIONS)):
         for protocol, (y_true, y_pred) in protocol_predictions.items():
             replicate_rows.append(
                 {
@@ -168,7 +144,7 @@ def bootstrap_protocols(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir", type=Path, default=ROOT / "outputs/hierarchy-consistency"
     )
@@ -237,8 +213,7 @@ def main() -> None:
                 ),
             }
             if evaluation == "coarsened_parent4":
-                leaf_prediction = align_clusters(y_leaf, clusters)
-                leaf_error = y_leaf != leaf_prediction
+                leaf_error = y_leaf != predicted_leaf
                 row["leaf_errors"] = int(leaf_error.sum())
                 row["within_parent_fraction_of_leaf_errors"] = float(
                     np.mean(y_parent[leaf_error] == prediction[leaf_error])
